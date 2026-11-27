@@ -42,6 +42,7 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     security_question: str = Field(min_length=5, max_length=255)
     security_answer: str = Field(min_length=1, max_length=255)
+    invite_code: str = Field(default="", max_length=255)
 
 
 class TripleSuggestionRequest(BaseModel):

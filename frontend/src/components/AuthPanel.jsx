@@ -13,6 +13,7 @@ export default function AuthPanel({ onAuthenticated }) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [securityQuestion, setSecurityQuestion] = useState(SECURITY_QUESTIONS[0]);
   const [securityAnswer, setSecurityAnswer] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
   const [retrievedQuestion, setRetrievedQuestion] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -151,6 +152,10 @@ export default function AuthPanel({ onAuthenticated }) {
         setError("Passwords do not match.");
         return;
       }
+      if (!inviteCode.trim()) {
+        setError("Please enter your invite code.");
+        return;
+      }
     }
     setLoading(true);
     setError("");
@@ -159,12 +164,13 @@ export default function AuthPanel({ onAuthenticated }) {
         const user = await loginUser(identifier, password);
         onAuthenticated(user);
       } else {
-        await registerUser(name.trim(), usernameTrimmed, identifier, password, securityQuestion, securityAnswer.trim());
+        await registerUser(name.trim(), usernameTrimmed, identifier, password, securityQuestion, securityAnswer.trim(), inviteCode.trim());
         setMode("login");
         setPassword("");
         setConfirmPassword("");
         setUsername("");
         setSecurityAnswer("");
+        setInviteCode("");
         setInfo("Account created successfully. Please log in.");
       }
     } catch (err) {
@@ -450,6 +456,25 @@ export default function AuthPanel({ onAuthenticated }) {
                       onChange={(e) => setSecurityAnswer(e.target.value)}
                       placeholder="For password recovery"
                       required
+                      className="w-full pl-10 pr-4 py-2.5 text-xs bg-slate-50/50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 dark:text-white transition-all"
+                    />
+                  </div>
+                </div>
+
+                {/* Invite code: registration is by invitation only */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    Invite Code
+                  </label>
+                  <div className="relative flex items-center">
+                    <Shield size={16} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
+                    <input
+                      type="password"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                      placeholder="Provided by the project team"
+                      required
+                      autoComplete="off"
                       className="w-full pl-10 pr-4 py-2.5 text-xs bg-slate-50/50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 dark:text-white transition-all"
                     />
                   </div>

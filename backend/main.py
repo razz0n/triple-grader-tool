@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import secrets
 import time
 import uuid
 from datetime import datetime
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -123,7 +125,15 @@ from utils import display_name, is_valid_username, norm_email, norm_username
 # App setup
 # ---------------------------------------------------------------------------
 
-app = FastAPI(title="Ontology Grading Tool", version="1.0.0")
+# The interactive API docs and schema are off unless ENABLE_API_DOCS=1 (for local development).
+_API_DOCS_ENABLED = os.getenv("ENABLE_API_DOCS", "").strip() == "1"
+app = FastAPI(
+    title="Ontology Grading Tool",
+    version="1.0.0",
+    docs_url="/docs" if _API_DOCS_ENABLED else None,
+    redoc_url="/redoc" if _API_DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if _API_DOCS_ENABLED else None,
+)
 
 _LOCAL_DEV_ORIGINS = [
     "http://localhost:5173",
@@ -240,7 +250,17 @@ def _get_session_path_for_access(session_id: str, owner_user_id: Optional[str] =
     raise HTTPException(status_code=404, detail="Session not found.")
 
 
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _require_valid_session_id(session_id: str) -> None:
+    """Session IDs are letters, digits, '_' and '-' only, in both storage modes."""
+    if not _SESSION_ID_RE.fullmatch(str(session_id or "")):
+        raise HTTPException(status_code=400, detail="Invalid session ID.")
+
+
 def _load_session_for_access(session_id: str) -> tuple[Optional[Path], Dict[str, Any]]:
+    _require_valid_session_id(session_id)
     if use_database_storage():
         session = load_session_db(session_id)
         if not session:
@@ -278,6 +298,7 @@ def _save_loaded_session(session_path: Optional[Path], session: Dict[str, Any], 
 
 
 def _load_existing_session(session_id: str) -> tuple[Optional[Path], Optional[Dict[str, Any]]]:
+    _require_valid_session_id(session_id)
     if use_database_storage():
         return None, load_session_db(session_id)
 
@@ -1250,6 +1271,9 @@ def _session_for_user_view(session: Dict[str, Any], user: Dict[str, Any]) -> Dic
         data["current_version_name"] = "Initial"
 
     user_id = str(user.get("id") or "").strip()
+    # The owner's email address is shown only to the owner.
+    if not user_id or str(data.get("owner_user_id") or "").strip() != user_id:
+        data.pop("owner_email", None)
     owner_fallback_user_id = str(data.get("owner_user_id") or "").strip()
     owner_fallback_user_name = str(data.get("owner_name") or "").strip()
 
@@ -1781,9 +1805,23 @@ _RESET_FAILURES: Dict[str, list] = {}
 _RESET_MAX_FAILURES = 5
 _RESET_WINDOW_SECONDS = 15 * 60
 
+# Failed login attempts per account (process-local), used the same way to slow down password guessing.
+_LOGIN_FAILURES: Dict[str, list] = {}
+_LOGIN_MAX_FAILURES = 10
+_LOGIN_WINDOW_SECONDS = 15 * 60
+
+
+def _invite_code_is_valid(code: str) -> bool:
+    """Registration is by invitation: the code must match REGISTRATION_INVITE_CODE, and with no code set nobody can register."""
+    expected = os.getenv("REGISTRATION_INVITE_CODE", "").strip()
+    return bool(expected) and secrets.compare_digest(str(code or "").strip().encode(), expected.encode())
+
 
 @app.post("/api/auth/register")
 async def register(body: RegisterRequest):
+    if not _invite_code_is_valid(body.invite_code):
+        raise HTTPException(status_code=403, detail="Registration is by invitation only. Please enter a valid invite code.")
+
     email = norm_email(str(body.email))
     username = norm_username(body.username)
 
@@ -1798,7 +1836,7 @@ async def register(body: RegisterRequest):
     if get_user_by_username(username):
         raise HTTPException(status_code=409, detail="This username is already taken.")
 
-    hashed = hash_password(body.password)
+    hashed = await run_in_threadpool(hash_password, body.password)
     users_data = load_users()
 
     user = {
@@ -1835,11 +1873,20 @@ async def register(body: RegisterRequest):
 @app.post("/api/auth/login")
 async def login(body: AuthRequest):
     user = find_user_for_login(body.login)
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid username/email or password.")
+    # Failures are counted per account, so a username and an email address share one limit.
+    attempt_key = f"user:{user['id']}" if user else "login:" + str(body.login or "").strip().lower()
+    now_ts = datetime.utcnow().timestamp()
+    recent = [t for t in _LOGIN_FAILURES.get(attempt_key, []) if now_ts - t < _LOGIN_WINDOW_SECONDS]
+    _LOGIN_FAILURES[attempt_key] = recent
+    if len(recent) >= _LOGIN_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="Too many failed sign-in attempts. Try again in 15 minutes.")
 
-    if not verify_password(body.password, user["password_salt"], user["password_hash"]):
+    if not user or not await run_in_threadpool(
+        verify_password, body.password, user["password_salt"], user["password_hash"]
+    ):
+        _LOGIN_FAILURES[attempt_key].append(now_ts)
         raise HTTPException(status_code=401, detail="Invalid username/email or password.")
+    _LOGIN_FAILURES.pop(attempt_key, None)
 
     token = issue_token(user["id"])
     return {
@@ -2027,7 +2074,7 @@ async def forgot_password_reset(body: ResetPasswordWithQuestionRequest):
             detail="This account does not have a security question set."
         )
 
-    if not verify_security_answer(body.answer, user.get("security_answer")):
+    if not await run_in_threadpool(verify_security_answer, body.answer, user.get("security_answer")):
         _RESET_FAILURES[attempt_key].append(now_ts)
         raise HTTPException(status_code=400, detail="Incorrect answer to security question.")
     _RESET_FAILURES.pop(attempt_key, None)
@@ -2035,8 +2082,8 @@ async def forgot_password_reset(body: ResetPasswordWithQuestionRequest):
     new_password = body.password
     if len(new_password) < 8 or len(new_password) > 128:
         raise HTTPException(status_code=422, detail="Password must be between 8 and 128 characters.")
-        
-    hashed = hash_password(new_password)
+
+    hashed = await run_in_threadpool(hash_password, new_password)
     
     # Update user password in user data list
     users_data = load_users()
@@ -2347,8 +2394,8 @@ async def upload_file(file: UploadFile = File(...), user: Dict[str, Any] = Depen
             sentence_groups = parse_file_rich(file_bytes, file.filename)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Failed to parse file: {str(exc)}")
+    except Exception:
+        raise HTTPException(status_code=422, detail="Failed to parse file. Check that it is a valid CSV, Excel, or JSON file.")
 
     if not sentence_groups:
         raise HTTPException(
@@ -3975,7 +4022,7 @@ async def preview_session(
         function downloadPreview() {{
             const formatSelector = document.getElementById("preview-download-format");
             const format = formatSelector ? formatSelector.value : "pdf";
-            const url = new URL(window.location.origin + "/api/download/{session_id}/" + encodeURIComponent(format));
+            const url = new URL(window.location.origin + "/api/download/" + encodeURIComponent({json.dumps(session_id)}) + "/" + encodeURIComponent(format));
             if (PREVIEW_TOKEN) {{
                 url.searchParams.set("token", PREVIEW_TOKEN);
             }}
@@ -4114,7 +4161,7 @@ async def health():
 
 
 @app.get("/api/storage/info")
-async def storage_info():
+async def storage_info(user: Dict[str, Any] = Depends(current_user)):
     return {
         "backend": "database" if use_database_storage() else "json",
         "notes": "Set STORAGE_BACKEND=database and DATABASE_URL for production DB-backed users/tokens/sessions.",
@@ -5332,8 +5379,8 @@ async def evaluate_session_endpoint(
             match_mode=body.match_mode,
             gold_source=body.gold_source,
         )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(exc)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Evaluation failed.")
 
     # Store the owner's result on the session so it can be retrieved later; other users'
     # runs are returned but never replace the stored evaluation.
@@ -5353,7 +5400,9 @@ async def download_evaluation(
     user: Dict[str, Any] = Depends(current_user),
 ):
     """Download the last evaluation result for a session as JSON or CSV."""
-    _, session = _load_session_for_access(session_id)
+    session_path, session = _load_session_for_access(session_id)
+    if not _is_session_owner(session, session_path, user):
+        raise HTTPException(status_code=403, detail="Only the session owner can download the stored evaluation.")
 
     evaluation = session.get("evaluation")
     if not evaluation:
@@ -5452,7 +5501,7 @@ else:
 
     @app.get("/", include_in_schema=False)
     async def root_redirect():
-        return RedirectResponse(url="/docs")
+        return RedirectResponse(url="/docs" if _API_DOCS_ENABLED else "/api/health")
 
 
 # ---------------------------------------------------------------------------

@@ -69,8 +69,10 @@ cd frontend
 npm run dev
 ```
 
-- Backend: `http://localhost:8001` (API docs at `/docs`)
+- Backend: `http://localhost:8001` (API docs at `/docs` when `ENABLE_API_DOCS=1` is set)
 - Frontend: `http://localhost:5173`
+
+Registration is by invitation. Set `REGISTRATION_INVITE_CODE` in `backend/.env` (or the Render dashboard), and give the code to the people who should create accounts. With no code set, nobody can register.
 
 ---
 

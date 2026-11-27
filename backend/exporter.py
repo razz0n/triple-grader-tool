@@ -53,6 +53,17 @@ def _grade_str(grade) -> str:
     return str(grade) if grade is not None else "—"
 
 
+def _sentence_text(sentence) -> str:
+    """Sentence text under any of the keys the upload paths accept."""
+    return str(
+        sentence.get("text")
+        or sentence.get("sentence_text")
+        or sentence.get("sentence")
+        or sentence.get("sentence_candidate")
+        or ""
+    )
+
+
 def _avg_str(sentence) -> str:
     explicit_sentence_grade = sentence.get("sentence_grade")
     if explicit_sentence_grade is not None:
@@ -101,7 +112,7 @@ def to_csv(session: Dict[str, Any]) -> bytes:
         for t in s.get("triples", []):
             rows.append({
                 "Sentence ID":       s["id"],
-                "Sentence":          s["text"],
+                "Sentence":          _sentence_text(s),
                 "Suggestion":        s.get("suggestion", ""),
                 "Sentence Grade":    sent_grade,
                 "Completeness":      _grade_str(sent_completeness),
@@ -171,7 +182,7 @@ def to_excel(session: Dict[str, Any]) -> bytes:
         sent_external_relation = _sentence_metric(s, "external_relation", "relation")
         row = [
             s["id"],
-            s["text"],
+            _sentence_text(s),
             len(s.get("triples", [])),
             _avg_str(s),
             _grade_str(sent_completeness),
@@ -215,7 +226,7 @@ def to_excel(session: Dict[str, Any]) -> bytes:
         sent_external_relation = _sentence_metric(s, "external_relation", "relation")
         for t in s.get("triples", []):
             row = [
-                s["id"], s["text"], sent_grade, _grade_str(sent_completeness), _grade_str(sent_external_relation), s.get("suggestion", ""),
+                s["id"], _sentence_text(s), sent_grade, _grade_str(sent_completeness), _grade_str(sent_external_relation), s.get("suggestion", ""),
                 t["id"], t["subject"], t["predicate"], t["object"],
                 _grade_str(t.get("grade")),
             ]
@@ -540,7 +551,7 @@ def to_pdf(session: Dict[str, Any]) -> bytes:
         pdf.set_text_color(20, 20, 20)
         pdf.set_font(_PDF_FONT, "", 9)
         pdf.set_x(8)
-        pdf.multi_cell(0, 5, _t(s["text"]))
+        pdf.multi_cell(0, 5, _t(_sentence_text(s)))
         pdf.ln(2)
 
         pdf.set_font(_PDF_FONT, "", 8)
@@ -615,7 +626,7 @@ def to_word(session: Dict[str, Any]) -> bytes:
             run.font.color.rgb = RGBColor(30, 58, 95)
 
         # Sentence text
-        p = doc.add_paragraph(s["text"])
+        p = doc.add_paragraph(_sentence_text(s))
         p.runs[0].font.size = Pt(10)
 
         metric_line = doc.add_paragraph(f"Completeness: {sent_completeness}/10   External relation: {sent_external_relation}/10")

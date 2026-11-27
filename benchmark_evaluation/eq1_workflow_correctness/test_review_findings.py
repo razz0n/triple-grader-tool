@@ -30,7 +30,8 @@ def _register(client, username=None, name=None):
     username = username or f"u{uuid.uuid4().hex[:10]}"
     r = client.post("/api/auth/register", headers={"Authorization": ""}, json={
         "username": username, "name": name or username, "email": f"{username}.{uuid.uuid4().hex[:6]}@example.com",
-        "password": "fixture-password-1", "security_question": "Favourite fixture colour?", "security_answer": "blue"})
+        "password": "fixture-password-1", "security_question": "Favourite fixture colour?", "security_answer": "blue",
+        "invite_code": "eval-invite-code"})
     assert r.status_code == 200, r.text
     uid = r.json()["user"]["id"]
     return uid, {"Authorization": f"Bearer {issue_token(uid)}"}

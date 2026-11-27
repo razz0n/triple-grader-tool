@@ -41,8 +41,8 @@ API.interceptors.response.use(
   }
 );
 
-export async function registerUser(name, username, email, password, security_question, security_answer) {
-  const { data } = await API.post("/api/auth/register", { name, username, email, password, security_question, security_answer });
+export async function registerUser(name, username, email, password, security_question, security_answer, invite_code) {
+  const { data } = await API.post("/api/auth/register", { name, username, email, password, security_question, security_answer, invite_code });
   return data;
 }
 
