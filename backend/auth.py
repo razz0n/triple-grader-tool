@@ -182,15 +182,21 @@ def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _token_key(token: str) -> str:
+    """Storage key of a token: only its SHA-256 hash is stored, so a copy of the storage cannot sign anyone in."""
+    return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+
 def issue_token(user_id: str) -> str:
     """Issue new authentication token."""
     token = secrets.token_urlsafe(40)
+    key = _token_key(token)
     created_at = datetime.utcnow().isoformat()
     if use_database_storage():
-        add_token_db(token, user_id, created_at, created_at)
+        add_token_db(key, user_id, created_at, created_at)
     else:
         tokens = load_tokens()
-        tokens["tokens"][token] = {"user_id": user_id, "created_at": created_at, "last_active_at": created_at}
+        tokens["tokens"][key] = {"user_id": user_id, "created_at": created_at, "last_active_at": created_at}
         save_tokens(tokens)
     return token
 
@@ -198,7 +204,7 @@ def issue_token(user_id: str) -> str:
 def user_from_token(token: str) -> Optional[Dict[str, Any]]:
     """Get user from token."""
     tokens = load_tokens()["tokens"]
-    token_data = tokens.get(token)
+    token_data = tokens.get(_token_key(token))
     if not token_data:
         return None
     return get_user_by_id(token_data.get("user_id", ""))
@@ -206,20 +212,21 @@ def user_from_token(token: str) -> Optional[Dict[str, Any]]:
 
 def update_token_activity(token: str, last_active_at: str):
     """Update a token's last active time in DB or JSON file."""
+    key = _token_key(token)
     if use_database_storage():
         from database import update_token_activity_db
-        update_token_activity_db(token, last_active_at)
+        update_token_activity_db(key, last_active_at)
     else:
         tokens = load_tokens()
-        if token in tokens["tokens"]:
-            tokens["tokens"][token]["last_active_at"] = last_active_at
+        if key in tokens["tokens"]:
+            tokens["tokens"][key]["last_active_at"] = last_active_at
             save_tokens(tokens)
 
 
 def validate_and_update_token(token: str) -> Optional[Dict[str, Any]]:
     """Validate token, enforce 6-hour inactivity limit, and update activity timestamp."""
     tokens = load_tokens()["tokens"]
-    token_data = tokens.get(token)
+    token_data = tokens.get(_token_key(token))
     if not token_data:
         return None
 
@@ -242,22 +249,27 @@ def validate_and_update_token(token: str) -> Optional[Dict[str, Any]]:
 
 def revoke_token(token: str):
     """Revoke authentication token."""
+    _delete_token_key(_token_key(token))
+
+
+def _delete_token_key(key: str):
     if use_database_storage():
-        delete_token_db(token)
+        delete_token_db(key)
     else:
         tokens = load_tokens()
-        if token in tokens["tokens"]:
-            del tokens["tokens"][token]
+        if key in tokens["tokens"]:
+            del tokens["tokens"][key]
             save_tokens(tokens)
 
 
 def revoke_user_tokens(user_id: str, keep_token: Optional[str] = None) -> int:
     """Revokes every token of a user except keep_token; returns how many were revoked."""
     tokens = load_tokens().get("tokens", {})
+    keep_key = _token_key(keep_token) if keep_token else None
     revoked = 0
-    for token, data in list(tokens.items()):
-        if str((data or {}).get("user_id") or "") == str(user_id) and token != keep_token:
-            revoke_token(token)
+    for key, data in list(tokens.items()):
+        if str((data or {}).get("user_id") or "") == str(user_id) and key != keep_key:
+            _delete_token_key(key)
             revoked += 1
     return revoked
 

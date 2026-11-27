@@ -147,6 +147,7 @@ def test_profile_name_does_not_confer_ownership(client):
         "password": "spoof-password-123",
         "security_question": "Name of the test fixture?",
         "security_answer": "fixture",
+        "invite_code": "eval-invite-code",
     })
     assert r.status_code == 200, r.text
     token = issue_token(r.json()["user"]["id"])
@@ -170,6 +171,7 @@ def _register(client, answer="blue fixture"):
     r = client.post("/api/auth/register", headers={"Authorization": ""}, json={
         "username": username, "name": username, "email": f"{username}@example.com", "password": password,
         "security_question": "Favourite fixture colour?", "security_answer": answer,
+        "invite_code": "eval-invite-code",
     })
     assert r.status_code == 200, r.text
     return username, password, r.json()["user"]["id"]

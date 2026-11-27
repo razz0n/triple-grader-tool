@@ -18,6 +18,8 @@ def use_isolated_local_storage() -> None:
     _DB_DIR.mkdir(parents=True, exist_ok=True)
     os.environ["STORAGE_BACKEND"] = "json"
     os.environ["DATABASE_URL"] = f"sqlite:///{(_DB_DIR / 'eval.db').as_posix()}"
+    # Registration is by invitation; test accounts register with this local code.
+    os.environ["REGISTRATION_INVITE_CODE"] = "eval-invite-code"
 
 
 def assert_local_storage() -> None:
