@@ -14,6 +14,7 @@ import functools
 import hashlib
 import html
 import json
+import logging
 import math
 import os
 import re
@@ -28,7 +29,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -148,11 +149,57 @@ _CONFIGURED_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_LOCAL_DEV_ORIGINS + [o for o in _CONFIGURED_ORIGINS if o not in _LOCAL_DEV_ORIGINS],
+    # The local dev origins apply only when no deployment list is configured.
+    allow_origins=_CONFIGURED_ORIGINS or _LOCAL_DEV_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_MAX_BODY_BYTES = 10 * 1024 * 1024  # largest accepted request body, uploads included
+_security_log = logging.getLogger("triplegrader.security")
+if not _security_log.handlers:
+    _log_handler = logging.StreamHandler()
+    _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    _security_log.addHandler(_log_handler)
+    _security_log.setLevel(logging.INFO)
+
+
+class _RedactTokenQuery(logging.Filter):
+    """Masks ?token= values that uvicorn writes into its access and WebSocket log lines."""
+
+    _pattern = re.compile(r"token=[^&\s\"']+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                self._pattern.sub("token=<redacted>", a) if isinstance(a, str) else a for a in record.args
+            )
+        return True
+
+
+for _uvicorn_logger in ("uvicorn.access", "uvicorn.error"):
+    logging.getLogger(_uvicorn_logger).addFilter(_RedactTokenQuery())
+
+
+@app.middleware("http")
+async def _limit_body_and_log_denials(request: Request, call_next):
+    """Refuses oversized bodies and logs refused requests (method and path only; query strings can hold tokens)."""
+    client = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
+        request.client.host if request.client else "-"
+    )
+    try:
+        too_large = int(request.headers.get("content-length") or 0) > _MAX_BODY_BYTES
+    except ValueError:
+        too_large = False
+    if too_large:
+        response = JSONResponse(status_code=413, content={"detail": "Request is too large (limit 10 MB)."})
+    else:
+        response = await call_next(request)
+    if response.status_code in (401, 403, 413, 429):
+        _security_log.warning("denied %s %s %s from %s", response.status_code, request.method, request.url.path, client)
+    return response
+
 
 # Resolve the built frontend directory (present after `npm run build`)
 _FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
@@ -2385,7 +2432,9 @@ async def upload_file(file: UploadFile = File(...), user: Dict[str, Any] = Depen
             detail=f"Unsupported file type '{suffix}'. Allowed: {', '.join(sorted(allowed_extensions))}",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(_MAX_BODY_BYTES + 1)
+    if len(file_bytes) > _MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large (limit 10 MB).")
 
     try:
         if suffix == ".json":

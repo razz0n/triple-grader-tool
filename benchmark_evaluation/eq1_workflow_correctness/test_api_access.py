@@ -9,7 +9,11 @@ Each test pins one rule:
 - the storage info route needs a token;
 - only the owner can download the stored evaluation;
 - a non-owner does not receive the owner's email address;
-- a session created through the API downloads in every export format.
+- a session created through the API downloads in every export format;
+- tokens are stored only as SHA-256 hashes;
+- request bodies over 10 MB are refused;
+- refused requests are logged by method and path, never with the query string;
+- server log lines mask token values in URLs.
 """
 
 import json
@@ -131,3 +135,43 @@ def test_session_created_through_the_api_downloads_in_every_format(client):
         response = client.get(f"/api/download/{session_id}/{fmt}")
         assert response.status_code == 200, fmt
         assert len(response.content) > 100, fmt
+
+
+def test_tokens_are_stored_only_as_hashes(client):
+    import hashlib
+    from backend.auth import load_tokens
+    body = _register_body(INVITE)
+    assert client.post("/api/auth/register", headers=ANON, json=body).status_code == 200
+    login = client.post("/api/auth/login", headers=ANON, json={"login": body["username"], "password": body["password"]})
+    token = login.json()["access_token"]
+    stored = load_tokens()["tokens"]
+    assert token not in stored
+    assert hashlib.sha256(token.encode()).hexdigest() in stored
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_oversized_upload_is_refused(client):
+    big = b"a,b,c\n" * (2 * 1024 * 1024)  # 12 MB
+    response = client.post("/api/upload", files={"file": ("big.csv", big, "text/csv")})
+    assert response.status_code == 413
+
+
+def test_refused_requests_are_logged_without_the_query_string(client, caplog):
+    import logging
+    with caplog.at_level(logging.WARNING, logger="triplegrader.security"):
+        client.get("/api/preview/some_id", params={"token": "secret-token-value"}, headers=ANON)
+    assert any("401 GET /api/preview/some_id" in r.getMessage() for r in caplog.records)
+    assert "secret-token-value" not in caplog.text
+
+
+def test_server_logs_mask_tokens_in_urls():
+    import logging
+    import backend.main  # noqa: F401  (installs the filter on the uvicorn loggers)
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                               ("127.0.0.1:1", "GET", "/api/preview/s1?token=abc123SECRET&x=1", "1.1", 200), None)
+    for f in logging.getLogger("uvicorn.access").filters:
+        f.filter(record)
+    assert "abc123SECRET" not in record.getMessage()
+    assert "token=<redacted>&x=1" in record.getMessage()
